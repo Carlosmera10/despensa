@@ -16,7 +16,16 @@
 </head>
 <body>
 <header class="top" id="top"></header>
+<div id="barra" class="barra">
+  <div class="buscador"><span>🔍</span><input id="buscar" type="search" placeholder="Buscar producto…" autocomplete="off" enterkeyhint="search" aria-label="Buscar producto"><button type="button" data-a="limpiar" aria-label="Borrar búsqueda">✕</button></div>
+  <div class="acciones">
+    <button type="button" data-a="accion" data-x="repaso"><span>⚡</span>Repaso rápido</button>
+    <button type="button" data-a="accion" data-x="super"><span>🛍️</span>En el súper</button>
+    <button type="button" data-a="accion" data-x="pegar"><span>📥</span>Pegar lista</button>
+  </div>
+</div>
 <main id="lista"></main>
+<div id="pantalla" class="pantalla" hidden></div>
 <div id="vacio" class="vacio" hidden></div>
 
 <dialog id="hoja" class="hoja"><form method="dialog" id="hojaForm"></form></dialog>

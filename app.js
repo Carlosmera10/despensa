@@ -33,13 +33,13 @@ const clave = s => String(s).normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCas
 function nuevoProducto(d, icono, nombre, imp, nota) {
   let p = d.productos.find(x => clave(x.nombre) === clave(nombre));
   if (!p) {
-    p = { id: uid(), nombre, icono: icono || "🛒", nota: nota || "", importante: !!imp, tengo: false, omitido: false };
+    p = { id: uid(), nombre, icono: icono || "🛒", nota: nota || "", cantidad: "", importante: !!imp, tengo: false, omitido: false, carro: false };
     d.productos.push(p);
   }
   return p;
 }
 function desdeOriginal() {
-  const d = { version: 1, productos: [], categorias: [] };
+  const d = { version: 1, productos: [], categorias: [], extras: [] };
   LISTA_ORIGINAL.forEach(([icono, nombre, entradas], i) => {
     const c = { id: uid(), icono, nombre, color: COLORES[i % COLORES.length], grupos: [], items: [] };
     const meter = (e, grupo) => {
@@ -59,7 +59,8 @@ function desdeOriginal() {
 }
 function normalizar(d) {
   d.productos = d.productos || [];
-  d.productos.forEach(p => { p.nota = p.nota || ""; p.icono = p.icono || "🛒"; p.tengo = !!p.tengo; p.omitido = !!p.omitido; p.importante = !!p.importante; });
+  d.productos.forEach(p => { p.nota = p.nota || ""; p.cantidad = p.cantidad || ""; p.icono = p.icono || "🛒"; p.tengo = !!p.tengo; p.omitido = !!p.omitido; p.importante = !!p.importante; p.carro = !!p.carro; });
+  d.extras = (d.extras || []).filter(x => x && x.nombre);
   d.categorias.forEach((c, i) => {
     c.grupos = c.grupos || []; c.items = c.items || []; c.color = c.color || COLORES[i % COLORES.length];
     c.items.forEach(e => { e.grupo = e.grupo || ""; });
@@ -83,6 +84,14 @@ function guardarUi() { localStorage.setItem(CLAVE_UI, JSON.stringify(ui)); }
 const copia = () => JSON.parse(JSON.stringify(datos));
 
 const prod = id => datos.productos.find(p => p.id === id);
+// Cantidad: «6» se ve como «×6»; «2 docenas» o «1 kg» tal cual
+const esNum = c => /^\d+([.,]\d+)?$/.test(String(c).trim());
+const fmtCant = c => esNum(c) ? "×" + String(c).trim() : String(c).trim();
+const pillCant = (c, cls) => c ? `<span class="${cls}">${esc(fmtCant(c))}</span>` : "";
+function lineaTexto(p, emojis) {
+  const c = (p.cantidad || "").trim();
+  return (emojis && p.icono ? p.icono + " " : "") + p.nombre + (c ? (esNum(c) ? ` ×${c}` : ` – ${c}`) : "") + (p.nota ? ` (${p.nota})` : "");
+}
 const cat = id => datos.categorias.find(c => c.id === id);
 const dondeEsta = pid => datos.categorias.filter(c => c.items.some(e => e.p === pid));
 // Entradas de una categoría en el orden en que se ven: sueltas primero y luego cada subcategoría
@@ -101,6 +110,7 @@ function cuenta(prods) {
 }
 const todoListo = () => { const t = cuenta(todos()); return t.n > 0 && t.falta === 0; };
 
+const GRUPO_EXTRAS = { id: "__extras", icono: "📝", nombre: "Otras cosas", color: "#7c6a5a" };
 // Lo que hay que comprar, sin repetir, agrupado por la primera categoría donde aparece
 function paraComprar(incluirTengo = null) {
   const vistos = new Set(), out = [];
@@ -114,6 +124,7 @@ function paraComprar(incluirTengo = null) {
     });
     if (ps.length) out.push({ c, ps });
   });
+  if (datos.extras.length) out.push({ c: GRUPO_EXTRAS, ps: datos.extras.map(x => ({ ...x, icono: "📝", extra: true })) });
   return out;
 }
 
@@ -130,6 +141,8 @@ function volver() {
   else { vista = null; history.replaceState(null, "", location.pathname); pintar(); }
 }
 window.addEventListener("popstate", e => {
+  if (pantalla && !(e.state && e.state.pantalla)) cerrarPantalla();
+  if (e.state && e.state.pantalla) return;
   vista = e.state && e.state.cat && cat(e.state.cat) ? e.state.cat : null;
   if ($("#hoja").open) $("#hoja").close();
   window.scrollTo(0, 0);
@@ -151,6 +164,7 @@ function pintar() {
   if (vista && !cat(vista)) vista = null;
   if (vista !== vistaPintada) { verOcultos = false; vistaPintada = vista; }
   document.body.classList.toggle("editing", editando);
+  $("#barra").hidden = !!vista || editando;
   pintarCabecera();
   if (vista) pintarCategoria(cat(vista)); else pintarInicio();
 }
@@ -193,6 +207,7 @@ function pintarCabecera() {
 }
 
 function pintarInicio() {
+  if (busqueda.trim() && !editando) return pintarBusqueda();
   const cats = datos.categorias;
   const visibles = [], completas = [];
   cats.forEach((c, i) => {
@@ -240,7 +255,7 @@ function celdaItem(e, p, c, primero, ultimo) {
         <span class="c-check">${p.tengo ? "✓" : p.omitido ? "🚫" : ""}</span>
         <span class="c-ico">${esc(p.icono || "🛒")}</span>
         <span class="c-name">${esc(p.nombre)}</span>
-        ${p.omitido ? '<span class="c-omit">No hace falta</span>' : ""}${p.nota ? `<span class="c-note">📝 ${esc(p.nota)}</span>` : ""}
+        ${p.omitido ? '<span class="c-omit">No hace falta</span>' : ""}${pillCant(p.cantidad, "c-cant")}${p.nota ? `<span class="c-note">📝 ${esc(p.nota)}</span>` : ""}
         <span class="mover">
           <button class="mv" data-a="itUp" aria-label="Mover antes" ${primero ? "disabled" : ""}>◀</button>
           <button class="mv" data-a="itDown" aria-label="Mover después" ${ultimo ? "disabled" : ""}>▶</button></span>
@@ -256,7 +271,7 @@ function filaItem(e, p, c, primero, ultimo) {
       <div class="item${p.tengo ? " tengo" : ""}${p.omitido ? " omitido" : ""}${p.importante ? " imp" : ""}" data-a="item">
         <span class="it-ico">${esc(p.icono || "🛒")}</span>
         <span class="it-txt"><div class="it-name">${esc(p.nombre)}${p.importante ? '<span class="star">⭐</span>' : ""}</div>
-          ${p.omitido ? '<div class="it-omit">Esta vez no hace falta</div>' : ""}${p.nota ? `<div class="it-note">📝 ${esc(p.nota)}</div>` : ""}
+          ${p.omitido ? '<div class="it-omit">Esta vez no hace falta</div>' : ""}${p.cantidad || p.nota ? `<div class="pills">${pillCant(p.cantidad, "it-cant")}${p.nota ? `<span class="it-note">📝 ${esc(p.nota)}</span>` : ""}</div>` : ""}
           ${otras.length ? `<div class="it-link">🔗 También en ${esc(otras.map(x => x.nombre).join(", "))}</div>` : ""}</span>
         <span class="mover">
           <button class="mv" data-a="itUp" aria-label="Subir" ${primero ? "disabled" : ""}>↑</button>
@@ -351,6 +366,7 @@ $("#lista").addEventListener("click", ev => {
   const el = ev.target.closest("[data-a]"); if (!el) return;
   const a = el.dataset.a;
   if (a === "compra") return listaCompra();
+  if (clicBusqueda(a, el)) return;
   if (!vista) {
     const c = cat(el.closest("[data-c]")?.dataset.c);
     if (a === "catIzq" || a === "catDer") {
@@ -463,7 +479,7 @@ $("#lista").addEventListener("pointercancel", () => { if (sw && sw.activo) { sw.
 function reiniciar() {
   confirmar("🔄 Nueva revisión", "Todo vuelve a quedar sin marcar (también lo que pusiste como «no hace falta») para repasar otra vez la despensa y la nevera. La lista no se borra.", "Empezar", () => {
     guardarDeshacer();
-    datos.productos.forEach(p => { p.tengo = false; p.omitido = false; });
+    datos.productos.forEach(p => { p.tengo = false; p.omitido = false; p.carro = false; });
     guardar(); if (vista) volver(); else pintar(); toast("Marca lo que tienes en casa", true);
   });
 }
@@ -515,16 +531,19 @@ function chipsCategorias(marcadas) {
     `<button type="button" class="chip" data-cat="${x.id}" aria-pressed="${marcadas.includes(x.id)}">${esc(x.icono + " " + x.nombre)}</button>`).join("")}</div>`;
 }
 
-function editarItem(c, ent, grupoInicial = "") {
+function editarItem(c, ent, grupoInicial = "", nombreInicial = "") {
   const nuevo = !ent;
   const p = ent ? prod(ent.p) : null;
   const en = p ? dondeEsta(p.id).map(x => x.id) : [c.id];
   abrir(`<h2>${nuevo ? "Nuevo en " + esc(c.nombre) : "Editar producto"}</h2>
-    <label class="campo">Nombre<input name="nombre" required value="${esc(p?.nombre || "")}" placeholder="Ej.: Aceite de oliva" autocomplete="off" list="productosDL"></label>
+    <label class="campo">Nombre<input name="nombre" required value="${esc(p?.nombre || nombreInicial)}" placeholder="Ej.: Aceite de oliva" autocomplete="off" list="productosDL"></label>
     <datalist id="productosDL">${datos.productos.map(x => `<option value="${esc(x.nombre)}">`).join("")}</datalist>
     <p class="aviso-enlace" data-enlace hidden></p>
     ${selectorIcono(p?.icono || "🛒")}
-    <label class="campo">Nota (opcional)<input name="nota" value="${esc(p?.nota || "")}" placeholder="Ej.: sin lactosa, la de marca blanca" autocomplete="off"></label>
+    <div class="dos-campos">
+      <label class="campo">Cantidad<input name="cantidad" value="${esc(p?.cantidad || "")}" placeholder="6 · 2 docenas · 1 kg" autocomplete="off"></label>
+      <label class="campo">Nota<input name="nota" value="${esc(p?.nota || "")}" placeholder="Ej.: sin lactosa" autocomplete="off"></label>
+    </div>
     <label class="campo">Subcategoría en ${esc(c.nombre)}<select name="grupo">${opcionesGrupo(c, ent ? ent.grupo : grupoInicial)}</select></label>
     <label class="campo" data-nueva-g hidden>Nombre de la nueva subcategoría<input name="grupoNuevo" placeholder="Ej.: Lácteos" autocomplete="off"></label>
     <div class="campo">Aparece en
@@ -535,7 +554,7 @@ function editarItem(c, ent, grupoInicial = "") {
       ${nuevo ? `<button type="button" class="btn" data-x>Cancelar</button>` : `<button type="button" class="btn peligro" data-del>🗑️ Borrar</button>`}
       <button class="btn pri">${nuevo ? "Añadir" : "Guardar"}</button></div>`, f => {
     montarIcono(f);
-    if (nuevo) setTimeout(() => f.nombre.focus(), 50);
+    if (nuevo && !nombreInicial) setTimeout(() => f.nombre.focus(), 50);
     f.querySelectorAll(".chip").forEach(b => b.onclick = () => b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") !== "true"));
     // Si escribes un producto que ya existe, avisa de que se enlazará
     const aviso = f.querySelector("[data-enlace]");
@@ -567,7 +586,7 @@ function editarItem(c, ent, grupoInicial = "") {
       const nombre = f.nombre.value.trim(); if (!nombre) return;
       const sel = [...f.querySelectorAll(".chip[aria-pressed=true]")].map(b => b.dataset.cat);
       if (!sel.length) { toast("Elige al menos una categoría en «Aparece en»"); return; }
-      const val = { nombre, icono: f.icono.value.trim() || "🛒", nota: f.nota.value.trim(), importante: f.imp.checked };
+      const val = { nombre, icono: f.icono.value.trim() || "🛒", nota: f.nota.value.trim(), cantidad: f.cantidad.value.trim(), importante: f.imp.checked };
       let grupo = f.grupo.value;
       if (grupo === "__nueva") {
         const gn = f.grupoNuevo.value.trim();
@@ -578,7 +597,7 @@ function editarItem(c, ent, grupoInicial = "") {
       if (nuevo) {
         let pr = datos.productos.find(x => clave(x.nombre) === clave(nombre));
         const yaEstaba = pr ? dondeEsta(pr.id) : [];
-        if (!pr) { pr = { id: uid(), tengo: false, omitido: false, ...val }; datos.productos.push(pr); }
+        if (!pr) { pr = { id: uid(), tengo: false, omitido: false, carro: false, ...val }; datos.productos.push(pr); }
         let nuevos = 0;
         sel.forEach(cid => { const cc = cat(cid); if (!cc.items.some(x => x.p === pr.id)) { cc.items.push({ id: uid(), p: pr.id, grupo: cc === c ? grupo : "" }); nuevos++; } });
         guardar(); pintar();
@@ -668,6 +687,7 @@ function menuCategoria(c) {
   const k = cuenta(prodsDe(c.items));
   abrir(`<h2>${esc(c.icono + " " + c.nombre)}</h2>
     <div class="menu-list">
+      <button type="button" data-m="repaso"><span>⚡</span>Repaso rápido de esta categoría</button>
       <button type="button" data-m="todo"><span>✅</span>Lo tengo todo</button>
       <button type="button" data-m="nada"><span>↩️</span>Desmarcar todo (revisar esta categoría)</button>
       ${k.omit ? `<button type="button" data-m="recuperar"><span>🔁</span>Volver a incluir lo que no hacía falta (${k.omit})</button>` : ""}
@@ -690,7 +710,8 @@ function menuCategoria(c) {
         if (m === "todo" && !antes && todoListo()) fiesta();
         else if (m === "todo" && catAntes.falta > 0) { celebrarCategoria(c); toast(`${c.icono} ${c.nombre}: no falta nada`, true); }
         else toast(m === "todo" ? `${c.icono} ${c.nombre}: no falta nada` : m === "nada" ? "Categoría lista para revisar" : "Productos recuperados", true);
-      } else if (m === "add") editarItem(c, null);
+      } else if (m === "repaso") { cerrar(); empezarRepaso(c); }
+      else if (m === "add") editarItem(c, null);
       else if (m === "grupo") editarGrupo(c, null);
       else editarCategoria(c);
     });
@@ -700,7 +721,7 @@ function menuCategoria(c) {
 // ---------- 🛒 Lista de la compra ----------
 function textoLista(modo) {   // modo: "whatsapp" | "gemini"
   const grupos = paraComprar();
-  const linea = (p, emojis) => (emojis ? p.icono + " " : "") + p.nombre + (p.nota ? ` (${p.nota})` : "");
+  const linea = (p, emojis) => lineaTexto(p, emojis && !p.extra);
   if (modo === "gemini") {
     const items = grupos.flatMap(x => x.ps);
     return (ui.promptGemini || "").trim() + "\n" + items.map(p => "- " + linea(p, false)).join("\n");
@@ -733,29 +754,32 @@ function listaCompra() {
     const grupos = paraComprar(recien);
     const quedan = grupos.flatMap(x => x.ps).filter(p => !p.tengo).length;
     f.querySelector("[data-cuenta]").textContent = quedan
-      ? `${quedan} ${quedan === 1 ? "producto" : "productos"} que no tienes. Si ya tienes alguno, tócalo y se quita.`
+      ? `${quedan} ${quedan === 1 ? "cosa" : "cosas"} para comprar. Si ya tienes alguna, tócala y se quita.`
       : "No falta nada: la despensa está completa. 🎉";
     f.querySelector(".compra-lista").innerHTML = grupos.length ? grupos.map(({ c, ps }) =>
       `<h3 style="--c:${c.color}">${esc(c.icono + " " + c.nombre)}</h3>` + ps.map(p =>
-        `<button type="button" class="cp${p.tengo ? " hecho" : ""}" data-p="${p.id}">
+        `<button type="button" class="cp${p.tengo ? " hecho" : ""}" ${p.extra ? `data-ex="${p.id}"` : `data-p="${p.id}"`}>
           <span class="cp-box">${p.tengo ? "✓" : ""}</span><span class="cp-ico">${esc(p.icono)}</span>
-          <span class="cp-txt">${esc(p.nombre)}${p.importante ? " ⭐" : ""}${p.nota ? `<small>📝 ${esc(p.nota)}</small>` : ""}</span></button>`).join("")
+          <span class="cp-txt"><span>${esc(p.nombre)}${p.importante ? " ⭐" : ""} ${pillCant(p.cantidad, "it-cant")}</span>${p.nota ? `<small>📝 ${esc(p.nota)}</small>` : ""}${p.extra ? `<small>Solo para esta compra · toca para quitar</small>` : ""}</span></button>`).join("")
     ).join("") : `<div class="cat-lista-vacia"><b>🎉</b>No hay nada que comprar.</div>`;
     f.querySelectorAll(".compra-btns button").forEach(b => b.disabled = !quedan);
   };
   abrir(`<h2>🛒 Lista de la compra</h2>
     <p data-cuenta></p>
+    <button type="button" class="btn-super" data-super><span>🛍️</span><span><strong>Estoy en el súper</strong><small>Lista grande para ir tachando lo que coges</small></span></button>
     <div class="chips opciones">
       <button type="button" class="chip" data-op="listaAgrupar" aria-pressed="${ui.listaAgrupar}">📂 Por categorías</button>
       <button type="button" class="chip" data-op="listaEmojis" aria-pressed="${ui.listaEmojis}">😀 Con emojis</button>
     </div>
     <div class="compra-lista"></div>
+    <div class="fila-extra"><input name="extra" placeholder="➕ Añadir algo solo para esta compra" autocomplete="off" enterkeyhint="done"><button type="button" class="btn pri" data-add-extra>Añadir</button></div>
     <div class="compra-btns">
       <button type="button" data-x="copiar" class="b-copiar"><span>📋</span>Copiar</button>
       <button type="button" data-x="whatsapp" class="b-wa"><span>💬</span>WhatsApp</button>
       <button type="button" data-x="gemini" class="b-gemini"><span>✨</span>Para Gemini</button>
       <button type="button" data-x="compartir" class="b-compartir"><span>📤</span>Compartir…</button>
     </div>
+    <button type="button" class="btn" data-keep>📥 Pegar una lista de Google Keep o WhatsApp</button>
     <details class="ver-texto"><summary>Ver el texto que se envía</summary><pre data-texto></pre></details>
     <button type="button" class="btn" data-cerrar>Cerrar</button>`, f => {
     pintarLista(f);
@@ -763,7 +787,25 @@ function listaCompra() {
     const verTexto = () => { if (det.open) f.querySelector("[data-texto]").textContent = textoLista("whatsapp"); };
     det.addEventListener("toggle", verTexto);
     f.querySelector("[data-cerrar]").onclick = cerrar;
+    f.querySelector("[data-super]").onclick = () => { cerrar(); abrirSuper(); };
+    f.querySelector("[data-keep]").onclick = () => importarLista();
+    const addExtra = () => {
+      const t = f.extra.value.trim(); if (!t) return;
+      const { nombre, cantidad } = partirLinea(t);
+      const p = buscarProducto(nombre);
+      if (p) { p.tengo = false; p.omitido = false; if (cantidad) p.cantidad = cantidad; toast(`${p.icono} ${p.nombre} está en tu despensa: lo he marcado como que falta`); }
+      else datos.extras.push({ id: uid(), nombre: mayus(nombre), cantidad, carro: false });
+      f.extra.value = ""; guardar(); pintar(); pintarLista(f); verTexto();
+    };
+    f.querySelector("[data-add-extra]").onclick = addExtra;
+    f.extra.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addExtra(); } });
     f.querySelector(".compra-lista").addEventListener("click", ev => {
+      const ex = ev.target.closest("[data-ex]");
+      if (ex) {
+        guardarDeshacer(); const x = datos.extras.find(y => y.id === ex.dataset.ex);
+        datos.extras = datos.extras.filter(y => y !== x); guardar(); pintar(); pintarLista(f); verTexto();
+        toast(`«${x.nombre}» quitado`, true); return;
+      }
       const b = ev.target.closest("[data-p]"); if (!b) return;
       const p = prod(b.dataset.p);
       p.tengo = !p.tengo; if (p.tengo) { p.omitido = false; recien.add(p.id); }
@@ -783,13 +825,434 @@ function listaCompra() {
       else if (x === "gemini") {
         const t = textoLista("gemini");
         const copiado = await copiarTexto(t);
-        // En el móvil abre el menú de compartir para elegir Gemini; si no, abre Gemini en la web
         if (!(await compartirTexto(t, "Lista de la compra"))) {
           toast(copiado ? "📋 Copiado. Pégalo en Gemini" : "No se ha podido copiar");
           window.open("https://gemini.google.com/app", "_blank");
         } else if (copiado) toast("📋 También lo he copiado, por si prefieres pegarlo");
       }
     });
+  }, "hoja-alta");
+}
+
+// ---------- 🔍 Buscador ----------
+let busqueda = "";
+function coincide(p, q) {
+  const k = clave(p.nombre), kq = clave(q);
+  return k.includes(kq) || singular(k).includes(singular(kq)) || clave(p.nota).includes(kq);
+}
+function pintarBusqueda() {
+  const q = busqueda.trim();
+  const res = todos().filter(p => coincide(p, q))
+    .sort((a, b) => (clave(b.nombre).startsWith(clave(q)) - clave(a.nombre).startsWith(clave(q))) || a.nombre.localeCompare(b.nombre, "es"));
+  const exacto = res.some(p => clave(p.nombre) === clave(q));
+  let html = `<div class="panel" style="--c:var(--accent)"><ul class="items">`;
+  html += res.map(p => {
+    const donde = dondeEsta(p.id);
+    return `<li class="wrap"><div class="item res${p.tengo ? " tengo" : ""}${p.omitido ? " omitido" : ""}" data-a="bItem" data-p="${p.id}" style="--c:${donde[0]?.color || "var(--accent)"}">
+      <span class="it-ico">${esc(p.icono)}</span>
+      <span class="it-txt"><div class="it-name">${esc(p.nombre)}${p.importante ? '<span class="star">⭐</span>' : ""}</div>
+        ${p.cantidad || p.nota ? `<div class="pills">${pillCant(p.cantidad, "it-cant")}${p.nota ? `<span class="it-note">📝 ${esc(p.nota)}</span>` : ""}</div>` : ""}
+        <div class="it-link">${p.tengo ? "✓ Lo tienes" : p.omitido ? "🚫 No hace falta" : "🛒 Falta"} · ${esc(donde.map(x => x.icono + " " + x.nombre).join(", "))}</div></span>
+      <button type="button" class="mv b-edit" data-a="bEdit" aria-label="Editar">✏️</button>
+      <span class="check">${p.tengo ? "✓" : p.omitido ? "🚫" : ""}</span>
+    </div></li>`;
+  }).join("");
+  html += `</ul>`;
+  if (!res.length) html += `<div class="cat-lista-vacia"><b>🔍</b>No tienes «${esc(q)}» en la despensa.</div>`;
+  if (!exacto) html += `<div class="busca-add">
+      <button type="button" data-a="bExtra">📝 Añadir «${esc(q)}» solo a esta compra</button>
+      <button type="button" data-a="bCrear">📦 Crear «${esc(q)}» en la despensa</button></div>`;
+  html += `</div><p class="pista">Toca para marcar si lo tienes · ✏️ para cambiarlo</p>`;
+  $("#lista").innerHTML = html;
+  $("#vacio").hidden = true;
+}
+function clicBusqueda(a, el) {
+  const q = busqueda.trim();
+  if (a === "bItem") {
+    const p = prod(el.dataset.p);
+    if (p.omitido) p.omitido = false; else p.tengo = !p.tengo;
+    guardar(); pintar(); if (navigator.vibrate) navigator.vibrate(12);
+    toast(`${p.icono} ${p.nombre}: ${p.tengo ? "lo tienes" : "a la lista de la compra"}`);
+    return true;
+  }
+  if (a === "bEdit") {
+    const pid = el.closest("[data-p]").dataset.p, c = dondeEsta(pid)[0];
+    editarItem(c, c.items.find(e => e.p === pid)); return true;
+  }
+  if (a === "bExtra") {
+    const { nombre, cantidad } = partirLinea(q);
+    datos.extras.push({ id: uid(), nombre: mayus(nombre), cantidad, carro: false }); guardar();
+    limpiarBusqueda(); toast(`📝 «${nombre}» añadido a la lista de la compra`); return true;
+  }
+  if (a === "bCrear") { const n = q.charAt(0).toUpperCase() + q.slice(1); limpiarBusqueda(); editarItem(datos.categorias[0], null, "", n); return true; }
+  if (a === "accion") {
+    const x = el.dataset.x;
+    if (x === "repaso") empezarRepaso(null); else if (x === "super") abrirSuper(); else importarLista();
+    return true;
+  }
+  return false;
+}
+function limpiarBusqueda() { busqueda = ""; $("#buscar").value = ""; $("#barra").classList.remove("con-texto"); pintar(); }
+$("#buscar").addEventListener("input", e => {
+  busqueda = e.target.value; $("#barra").classList.toggle("con-texto", !!busqueda);
+  if (vista) { vista = null; history.replaceState(null, "", location.pathname); }
+  pintar();
+});
+$("#buscar").addEventListener("keydown", e => { if (e.key === "Escape") limpiarBusqueda(); if (e.key === "Enter") e.target.blur(); });
+$("#barra").addEventListener("click", e => {
+  const el = e.target.closest("[data-a]"); if (!el) return;
+  if (el.dataset.a === "limpiar") limpiarBusqueda(); else clicBusqueda(el.dataset.a, el);
+});
+
+// ---------- Pantalla completa (repaso rápido y súper) ----------
+let pantalla = null;      // null | "repaso" | "super"
+let wakeLock = null;
+function abrirPantalla(modo) {
+  if (hoja.open) hoja.close();
+  pantalla = modo;
+  history.pushState({ pantalla: modo, cat: vista }, "", location.hash || location.pathname);
+  const el = $("#pantalla"); el.hidden = false; el.className = "pantalla p-" + modo;
+  document.body.classList.add("con-pantalla");
+}
+function cerrarPantalla() {
+  pantalla = null;
+  $("#pantalla").hidden = true; $("#pantalla").innerHTML = "";
+  document.body.classList.remove("con-pantalla");
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  pintar();
+}
+const salirPantalla = () => { if (history.state && history.state.pantalla) history.back(); else cerrarPantalla(); };
+
+// ---------- ⚡ Repaso rápido: desliza → lo tengo, ← falta ----------
+let rp = null;
+const plural = (n, uno, varios) => `${n} ${n === 1 ? uno : varios}`;
+const mayus = t => t.charAt(0).toUpperCase() + t.slice(1);
+function empezarRepaso(c) {
+  const ents = c ? ordenadas(c) : datos.categorias.flatMap(ordenadas);
+  const ids = [...new Set(ents.map(e => e.p))].filter(id => prod(id));
+  if (!ids.length) return toast("No hay productos que repasar");
+  const pendientes = ids.filter(id => { const p = prod(id); return !p.tengo && !p.omitido; });
+  const arrancar = lista => {
+    rp = { ids: lista, i: 0, hist: [], titulo: c ? c.icono + " " + c.nombre : "Toda la casa" };
+    abrirPantalla("repaso"); pintarRepaso();
+  };
+  if (pendientes.length && pendientes.length < ids.length) {
+    abrir(`<h2>⚡ Repaso rápido</h2><p>${esc(c ? c.icono + " " + c.nombre : "Toda la casa")}: ¿qué quieres repasar?</p>
+      <div class="menu-list">
+        <button type="button" data-r="pend"><span>🆕</span>Solo lo que aún no he marcado (${pendientes.length})</button>
+        <button type="button" data-r="todo"><span>🔁</span>Todo otra vez (${ids.length})</button>
+      </div><button type="button" class="btn" data-x>Cancelar</button>`, f => {
+      f.querySelector("[data-x]").onclick = cerrar;
+      f.querySelectorAll("[data-r]").forEach(b => b.onclick = () => { cerrar(); arrancar(b.dataset.r === "pend" ? pendientes : ids); });
+    });
+  } else arrancar(ids);
+}
+function tarjetaRepaso(p, clase) {
+  const donde = dondeEsta(p.id);
+  const estado = p.tengo ? '<span class="rp-estado si">Ahora: lo tienes</span>' : p.omitido ? '<span class="rp-estado no">Ahora: no hace falta</span>' : "";
+  return `<div class="rp-card ${clase}" style="--c:${donde[0]?.color || "var(--accent)"}">
+    <span class="sello sello-si">LO TENGO ✓</span><span class="sello sello-no">FALTA 🛒</span>
+    <span class="rp-cat">${esc(donde.map(x => x.icono + " " + x.nombre).join(" · "))}${donde.length > 1 ? " 🔗" : ""}</span>
+    <span class="rp-ico">${esc(p.icono)}</span>
+    <strong class="rp-nombre">${esc(p.nombre)}</strong>
+    ${p.cantidad || p.nota ? `<div class="pills">${pillCant(p.cantidad, "it-cant")}${p.nota ? `<span class="it-note">📝 ${esc(p.nota)}</span>` : ""}</div>` : ""}
+    ${estado}
+  </div>`;
+}
+function pintarRepaso() {
+  const el = $("#pantalla");
+  const total = rp.ids.length, i = rp.i;
+  const cab = `<div class="p-cab">
+      <button class="p-btn" data-r="salir" aria-label="Cerrar">✕</button>
+      <div class="p-tit"><strong>⚡ Repaso rápido</strong><small>${esc(rp.titulo)} · ${Math.min(i + 1, total)} de ${total}</small></div>
+      <button class="p-btn" data-r="atras" ${rp.hist.length ? "" : "disabled"} aria-label="Deshacer el último">↶</button>
+    </div>
+    <div class="p-barra"><i style="width:${i / total * 100}%"></i></div>`;
+  if (i >= total) {
+    const t = cuenta(todos());
+    const k = rp.hist.reduce((a, h) => (a[h.accion] = (a[h.accion] || 0) + 1, a), {});
+    el.innerHTML = cab + `<div class="rp-fin">
+      <span class="gran">${t.falta ? "📝" : "🎉"}</span><h2>¡Repaso terminado!</h2>
+      <p>${plural(k.tengo || 0, "lo tienes", "los tienes")} · ${plural(k.falta || 0, "falta", "faltan")}${k.omitir ? ` · ${plural(k.omitir, "no hace falta", "no hacen falta")}` : ""}</p>
+      <p>En la lista de la compra hay <b>${t.falta}</b> ${t.falta === 1 ? "cosa" : "cosas"}.</p>
+      <button class="btn pri" data-r="lista">🛒 Ver la lista de la compra</button>
+      <button class="btn" data-r="salir">Volver</button></div>`;
+    return;
+  }
+  const p = prod(rp.ids[i]), sig = rp.ids[i + 1] && prod(rp.ids[i + 1]);
+  el.innerHTML = cab + `<div class="rp-mesa">${sig ? tarjetaRepaso(sig, "detras") : ""}${tarjetaRepaso(p, "delante")}</div>
+    <p class="rp-pista">Desliza → si lo tienes · ← si falta</p>
+    <div class="rp-botones">
+      <button class="rp-b no" data-r="falta"><span>🛒</span>Falta</button>
+      <button class="rp-b omit" data-r="omitir"><span>🚫</span>No hace falta</button>
+      <button class="rp-b si" data-r="tengo"><span>✓</span>Lo tengo</button>
+    </div>`;
+}
+function decidirRepaso(accion, carta) {
+  const p = prod(rp.ids[rp.i]);
+  rp.hist.push({ id: p.id, accion, antes: { tengo: p.tengo, omitido: p.omitido } });
+  if (accion === "tengo") { p.tengo = true; p.omitido = false; }
+  else if (accion === "falta") { p.tengo = false; p.omitido = false; }
+  else { p.omitido = true; p.tengo = false; }
+  guardar();
+  if (navigator.vibrate) navigator.vibrate(accion === "tengo" ? 15 : [10, 30, 10]);
+  const c = carta || $("#pantalla .rp-card.delante");
+  if (c) {
+    c.style.transition = "transform .25s ease-in, opacity .25s";
+    c.style.transform = accion === "tengo" ? "translateX(130%) rotate(18deg)" : accion === "falta" ? "translateX(-130%) rotate(-18deg)" : "translateY(-120%) scale(.8)";
+    c.style.opacity = "0";
+    if (accion !== "omitir") c.classList.add(accion === "tengo" ? "va-si" : "va-no");
+  }
+  rp.i++;
+  setTimeout(pintarRepaso, 200);
+}
+$("#pantalla").addEventListener("click", e => {
+  const b = e.target.closest("[data-r],[data-s]"); if (!b || b.disabled) return;
+  const r = b.dataset.r;
+  if (r === "salir") return salirPantalla();
+  if (r === "lista") { salirPantalla(); setTimeout(listaCompra, 80); return; }
+  if (r === "atras") {
+    const h = rp.hist.pop(); if (!h) return;
+    Object.assign(prod(h.id), h.antes); guardar(); rp.i = rp.ids.indexOf(h.id); pintarRepaso(); return;
+  }
+  if (r) return decidirRepaso(r);
+  clicSuper(b);
+});
+// Arrastrar la tarjeta
+let arr = null;
+$("#pantalla").addEventListener("pointerdown", e => {
+  if (pantalla !== "repaso") return;
+  const c = e.target.closest(".rp-card.delante"); if (!c) return;
+  arr = { c, x: e.clientX, y: e.clientY, dx: 0, t: Date.now() };
+  c.style.transition = "none";
+  try { c.setPointerCapture(e.pointerId); } catch (_) {}
+});
+$("#pantalla").addEventListener("pointermove", e => {
+  if (!arr) return;
+  arr.dx = e.clientX - arr.x;
+  const dy = (e.clientY - arr.y) * .25;
+  arr.c.style.transform = `translate(${arr.dx}px,${dy}px) rotate(${arr.dx / 18}deg)`;
+  const f = Math.min(1, Math.abs(arr.dx) / 100);
+  arr.c.style.setProperty("--si", arr.dx > 0 ? f : 0);
+  arr.c.style.setProperty("--no", arr.dx < 0 ? f : 0);
+});
+const finArrastre = () => {
+  if (!arr) return;
+  const a = arr; arr = null;
+  const rapido = Math.abs(a.dx) > 40 && Date.now() - a.t < 250;
+  if (Math.abs(a.dx) > 100 || rapido) decidirRepaso(a.dx > 0 ? "tengo" : "falta", a.c);
+  else { a.c.style.transition = "transform .25s cubic-bezier(.3,1.5,.5,1)"; a.c.style.transform = ""; a.c.style.setProperty("--si", 0); a.c.style.setProperty("--no", 0); }
+};
+$("#pantalla").addEventListener("pointerup", finArrastre);
+$("#pantalla").addEventListener("pointercancel", finArrastre);
+document.addEventListener("keydown", e => {
+  if (pantalla !== "repaso" || hoja.open || !rp || rp.i >= rp.ids.length) return;
+  if (e.key === "ArrowRight") decidirRepaso("tengo");
+  else if (e.key === "ArrowLeft") decidirRepaso("falta");
+  else if (e.key === "ArrowUp") decidirRepaso("omitir");
+});
+
+// ---------- 🛍️ En el súper ----------
+async function abrirSuper() {
+  const hay = paraComprar().flatMap(x => x.ps).length;
+  if (!hay) return toast("🎉 No falta nada: no hay lista de la compra");
+  abrirPantalla("super");
+  pintarSuper();
+  try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {}
+}
+document.addEventListener("visibilitychange", async () => {
+  if (pantalla === "super" && document.visibilityState === "visible" && !wakeLock) {
+    try { wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {}
+  }
+});
+function pintarSuper() {
+  const el = $("#pantalla");
+  const scroll = el.querySelector(".sp-lista")?.scrollTop || 0;
+  const grupos = paraComprar();
+  const todosP = grupos.flatMap(x => x.ps);
+  const enCarro = todosP.filter(p => p.carro), total = todosP.length;
+  const fila = p => `<button type="button" class="sp-fila${p.carro ? " cogido" : ""}${p.importante ? " imp" : ""}" data-s="${p.extra ? "ex" : "p"}" data-id="${p.id}">
+      <span class="sp-box">${p.carro ? "✓" : ""}</span><span class="sp-ico">${esc(p.icono)}</span>
+      <span class="sp-txt"><span class="sp-nombre">${esc(p.nombre)}${p.importante ? " ⭐" : ""}</span>
+        ${p.cantidad || p.nota ? `<span class="pills">${pillCant(p.cantidad, "it-cant")}${p.nota ? `<span class="it-note">📝 ${esc(p.nota)}</span>` : ""}</span>` : ""}</span>
+    </button>`;
+  let lista = "";
+  if (ui.listaAgrupar) grupos.forEach(({ c, ps }) => {
+    const pend = ps.filter(p => !p.carro); if (!pend.length) return;
+    lista += `<h3 style="--c:${c.color}">${esc(c.icono + " " + c.nombre)}</h3>` + pend.map(fila).join("");
+  });
+  else lista += todosP.filter(p => !p.carro).map(fila).join("");
+  if (enCarro.length < total && !lista) lista = "";
+  if (enCarro.length === total) lista += `<div class="sp-todo"><b>🎉</b>¡Lo tienes todo en el carro!</div>`;
+  if (enCarro.length) lista += `<h3 class="sp-h-carro">🛒 En el carro (${enCarro.length})</h3>` + enCarro.map(fila).join("");
+  el.innerHTML = `<div class="p-cab">
+      <button class="p-btn" data-r="salir" aria-label="Salir">✕</button>
+      <div class="p-tit"><strong>🛍️ En el súper</strong><small>${enCarro.length} de ${total} en el carro</small></div>
+      <button class="p-btn" data-s="agrupar" aria-label="Agrupar por categorías">${ui.listaAgrupar ? "📂" : "📃"}</button>
+    </div>
+    <div class="p-barra"><i style="width:${total ? enCarro.length / total * 100 : 0}%"></i></div>
+    <div class="sp-lista">${lista}</div>
+    <div class="sp-pie">
+      <button class="btn pri sp-fin" data-s="terminar">✅ He terminado la compra</button>
+    </div>`;
+  el.querySelector(".sp-lista").scrollTop = scroll;
+}
+function clicSuper(b) {
+  const s = b.dataset.s;
+  if (s === "agrupar") { ui.listaAgrupar = !ui.listaAgrupar; guardarUi(); return pintarSuper(); }
+  if (s === "p" || s === "ex") {
+    const x = s === "p" ? prod(b.dataset.id) : datos.extras.find(y => y.id === b.dataset.id);
+    x.carro = !x.carro; guardar();
+    if (navigator.vibrate) navigator.vibrate(x.carro ? 15 : 8);
+    b.classList.toggle("cogido", x.carro);
+    setTimeout(pintarSuper, x.carro ? 260 : 0);
+    return;
+  }
+  if (s === "terminar") {
+    const ps = datos.productos.filter(p => p.carro && !p.tengo), ex = datos.extras.filter(x => x.carro);
+    const cogidos = ps.length + ex.length;
+    const faltan = paraComprar().flatMap(x => x.ps).length - cogidos;
+    abrir(`<h2>✅ Terminar la compra</h2>
+      <p>${cogidos ? `Lo que has cogido (${cogidos}) pasará a «lo tengo» en la despensa.` : "No has tachado nada todavía."}
+      ${faltan > 0 ? ` Lo que no has encontrado (${faltan}) se queda en la lista de la compra.` : ""}</p>
+      <div class="botones"><button type="button" class="btn" data-x>Seguir comprando</button>
+      <button type="button" class="btn pri" data-ok ${cogidos ? "" : "disabled"}>Terminar</button></div>`, f => {
+      f.querySelector("[data-x]").onclick = cerrar;
+      f.querySelector("[data-ok]").onclick = () => {
+        cerrar(); guardarDeshacer();
+        const antes = todoListo();
+        ps.forEach(p => { p.tengo = true; p.carro = false; p.omitido = false; });
+        datos.extras = datos.extras.filter(x => !x.carro);
+        guardar(); salirPantalla();
+        setTimeout(() => { if (!antes && todoListo()) fiesta(); else toast(`🛒 Compra guardada: ${cogidos} ${cogidos === 1 ? "cosa" : "cosas"} ya en casa`, true); }, 150);
+      };
+    });
+  }
+}
+
+// ---------- 📥 Pegar una lista (Google Keep, WhatsApp, notas…) ----------
+// Quita plurales sencillos: cebollas → cebolla, limones → limon, yogures → yogur
+const singular = k => k.split(" ").map(w =>
+  w.length > 4 && /[lrndzj]es$/.test(w) ? w.slice(0, -2) : w.length > 3 && w.endsWith("s") ? w.slice(0, -1) : w).join(" ");
+function distancia(a, b) {
+  const m = a.length, n = b.length; if (Math.abs(m - n) > 2) return 9;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[n];
+}
+function buscarProducto(nombre) {
+  const k = clave(nombre), ks = singular(k);
+  if (!k) return null;
+  const ps = todos();
+  let p = ps.find(x => clave(x.nombre) === k) || ps.find(x => singular(clave(x.nombre)) === ks);
+  if (p) return p;
+  // Contiene: «leche desnatada» → Leche; «tomate» → Tomates pera (el más parecido)
+  const cand = ps.filter(x => { const kx = singular(clave(x.nombre)); return ks.length >= 3 && kx.length >= 3 && (kx.includes(ks) || ks.includes(kx)); })
+    .sort((a, b) => Math.abs(clave(a.nombre).length - k.length) - Math.abs(clave(b.nombre).length - k.length));
+  if (cand.length) return cand[0];
+  if (ks.length >= 5) { const c2 = ps.find(x => distancia(singular(clave(x.nombre)), ks) <= (ks.length > 8 ? 2 : 1)); if (c2) return c2; }
+  return null;
+}
+const UNIDADES = "x|×|uds?\\.?|unidades?|kg|kilos?|g|gr|gramos|l|litros?|paquetes?|packs?|botes?|latas?|docenas?|bricks?|bolsas?|botellas?|cajas?|tarros?|barras?|mallas?";
+function partirLinea(s) {
+  let nombre = s.trim(), cantidad = "";
+  let m = nombre.match(new RegExp(`^(\\d+(?:[.,]\\d+)?|media|medio|una?|dos|tres|cuatro|cinco|seis)\\s*(${UNIDADES})?\\.?\\s+(?:de\\s+)?(.+)$`, "i"));
+  if (m && (m[2] || /^\d/.test(m[1]))) { cantidad = (m[1] + (m[2] ? " " + m[2] : "")).trim(); nombre = m[3]; }
+  else {
+    m = nombre.match(new RegExp(`^(.+?)\\s*(?:[x×]\\s*(\\d+(?:[.,]\\d+)?)|[-–:,]\\s*(\\d+(?:[.,]\\d+)?\\s*(?:${UNIDADES})?\\.?)|\\((\\d[^)]*)\\))\\s*$`, "i"));
+    if (m) { nombre = m[1]; cantidad = (m[2] || m[3] || m[4] || "").trim(); }
+  }
+  if (/^x\s*\d/i.test(cantidad)) cantidad = cantidad.replace(/^x\s*/i, "");
+  return { nombre: nombre.replace(/[.,;:]+$/, "").trim(), cantidad: /^x$/i.test(cantidad) ? "" : cantidad };
+}
+function analizarTexto(texto) {
+  const filas = [];
+  let marcadosDesde = false;
+  const lineas = texto.split(/\r?\n/);
+  const hayCasillas = lineas.some(l => /^\s*(\[[ xX✓✔]?\]|[☐☑☒✅✔✓⬜🔲]|-\s\[[ xX]\])/.test(l));
+  lineas.forEach((raw, n) => {
+    let s = raw.trim(); if (!s) return;
+    if (/^\d*\s*(elementos?|artículos?) marcados?|^checked items|^\+?\s*\d+\s*(elementos?|artículos?) marcados?/i.test(s)) { marcadosDesde = true; return; }
+    let marcado = marcadosDesde;
+    const m = s.match(/^(?:[-*]\s*)?(\[([ xX✓✔]?)\]|☐|☑️?|☒|✅|✔️?|✓|⬜|🔲)\s*/u);
+    if (m) { marcado = !!(m[2] ? m[2].trim() : /[☑☒✅✔✓]/u.test(m[1])); s = s.slice(m[0].length); }
+    s = s.replace(/^([-*•·–]|\d+[.)])\s+/, "").replace(/^\*(.+)\*$/, "$1").replace(/^[\p{Extended_Pictographic}️‍\s]+/u, "").replace(/~/g, "").trim();
+    if (!s) return;
+    const { nombre, cantidad } = partirLinea(s);
+    const k = clave(nombre);
+    const titulo = /lista de la compra|^compra$|^comprar$/.test(k) || /:$/.test(s) || datos.categorias.some(c => clave(c.nombre) === k) || k === "otras cosas"
+      || (n === lineas.findIndex(l => l.trim()) && hayCasillas && !m);
+    const p = titulo ? null : buscarProducto(nombre);
+    filas.push({ texto: s, nombre, cantidad, marcado, p, ignorar: titulo });
+  });
+  return filas;
+}
+function importarLista(textoInicial = "") {
+  abrir(`<h2>📥 Pegar una lista</h2>
+    <p>Pega una lista de Google Keep, WhatsApp o una nota. Lo que esté sin tachar se marca como <b>que falta</b>; lo tachado, como <b>ya comprado</b>.</p>
+    <details class="ver-texto"><summary>¿Cómo copio la lista de Keep?</summary>
+      <p class="ayuda-keep">Lo más cómodo: en Keep abre la lista, pulsa <b>⋮</b> (abajo a la derecha) › <b>Enviar</b> › <b>Enviar a otras aplicaciones</b> y elige <b>Mi despensa</b> (aparece si la tienes instalada). Se abre aquí con la lista ya pegada.<br>
+      Si no aparece, en ese mismo menú elige <b>Copiar</b> (o mantén pulsado el texto de la nota › <b>Seleccionar todo</b> › <b>Copiar</b>) y luego pulsa aquí «📋 Pegar».</p></details>
+    <textarea name="texto" rows="6" placeholder="☐ Leche&#10;☐ 6 huevos&#10;☑ Pan de molde&#10;Detergente x2">${esc(textoInicial)}</textarea>
+    <div class="botones">
+      <button type="button" class="btn" data-pegar>📋 Pegar</button>
+      <button type="button" class="btn pri" data-analizar>🔎 Analizar</button>
+    </div>
+    <div data-res></div>`, f => {
+    const res = f.querySelector("[data-res]");
+    f.querySelector("[data-pegar]").onclick = async () => {
+      try { const t = await navigator.clipboard.readText(); if (t) { f.texto.value = t; analizar(); } else toast("El portapapeles está vacío"); }
+      catch (e) { f.texto.focus(); toast("Mantén pulsado el cuadro y elige «Pegar»"); }
+    };
+    const opciones = sel => `<option value="__extra">📝 Otra cosa (solo esta compra)</option><option value="__no">🙈 Ignorar esta línea</option>` +
+      datos.categorias.map(c => {
+        const ps = prodsDe(c.items).filter(p => dondeEsta(p.id)[0] === c);
+        return ps.length ? `<optgroup label="${esc(c.icono + " " + c.nombre)}">${ps.map(p => `<option value="${p.id}" ${sel === p.id ? "selected" : ""}>${esc(p.icono + " " + p.nombre)}</option>`).join("")}</optgroup>` : "";
+      }).join("");
+    let filas = [];
+    const analizar = () => {
+      filas = analizarTexto(f.texto.value);
+      if (!filas.length) { res.innerHTML = ""; return toast("No he encontrado ninguna línea"); }
+      const enc = filas.filter(x => x.p).length, nuevas = filas.filter(x => !x.p && !x.ignorar).length;
+      res.innerHTML = `<p class="imp-resumen">He reconocido <b>${enc}</b> de ${filas.length} líneas${nuevas ? `; <b>${nuevas}</b> no están en la despensa (irán como «otras cosas» si no eliges un producto)` : ""}. Revisa y cambia lo que haga falta:</p>
+        <div class="imp-lista">${filas.map((x, i) => `<div class="imp-fila${x.ignorar ? " ignorada" : x.p ? "" : " nueva"}" data-i="${i}">
+          <div class="imp-orig">${x.marcado ? "☑" : "☐"} «${esc(x.texto)}»${x.cantidad ? ` <span class="it-cant">${esc(fmtCant(x.cantidad))}</span>` : ""}</div>
+          <div class="imp-sel"><select data-dest>${opciones(x.ignorar ? "__no" : x.p ? x.p.id : "__extra").replace(x.ignorar ? 'value="__no"' : "", x.ignorar ? 'value="__no" selected' : "")}</select>
+          <select data-estado><option value="falta" ${x.marcado ? "" : "selected"}>🛒 Falta</option><option value="tengo" ${x.marcado ? "selected" : ""}>✓ Ya comprado</option></select></div>
+        </div>`).join("")}</div>
+        <label class="toggle"><span>Todo lo demás de la despensa, marcarlo como «lo tengo»<br><small style="font-weight:400;color:var(--muted)">Úsalo si la lista pegada es toda tu lista de la compra</small></span><input type="checkbox" name="resto"></label>
+        <button type="button" class="btn pri" data-aplicar>✅ Aplicar a la despensa</button>`;
+      res.querySelectorAll(".imp-fila").forEach(div => {
+        const d = div.querySelector("[data-dest]");
+        d.onchange = () => { div.classList.toggle("ignorada", d.value === "__no"); div.classList.toggle("nueva", d.value === "__extra"); };
+      });
+      res.querySelector("[data-aplicar]").onclick = aplicar;
+      res.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+    const aplicar = () => {
+      guardarDeshacer();
+      const tocados = new Set(); let nFalta = 0, nTengo = 0, nExtra = 0;
+      res.querySelectorAll(".imp-fila").forEach(div => {
+        const x = filas[+div.dataset.i], dest = div.querySelector("[data-dest]").value, est = div.querySelector("[data-estado]").value;
+        if (dest === "__no") return;
+        if (dest === "__extra") {
+          if (est === "falta" && !datos.extras.some(y => clave(y.nombre) === clave(x.nombre))) { datos.extras.push({ id: uid(), nombre: x.nombre.charAt(0).toUpperCase() + x.nombre.slice(1), cantidad: x.cantidad, carro: false }); nExtra++; }
+          return;
+        }
+        const p = prod(dest); tocados.add(p.id);
+        if (est === "falta") { p.tengo = false; p.omitido = false; nFalta++; } else { p.tengo = true; p.omitido = false; p.carro = false; nTengo++; }
+        if (x.cantidad) p.cantidad = x.cantidad;
+      });
+      if (f.resto?.checked) todos().forEach(p => { if (!tocados.has(p.id) && !p.omitido) p.tengo = true; });
+      guardar(); pintar(); cerrar();
+      toast(`📥 ${nFalta} faltan · ${nTengo} ya comprados${nExtra ? ` · ${nExtra} otras cosas` : ""}`, true);
+    };
+    f.querySelector("[data-analizar]").onclick = analizar;
+    if (textoInicial) analizar(); else setTimeout(() => f.texto.focus(), 60);
   }, "hoja-alta");
 }
 
@@ -834,6 +1297,9 @@ function menuGeneral() {
   abrir(`<h2>🫙 Opciones</h2>
     <div class="menu-list">
       <button type="button" data-m="compra"><span>🛒</span>Lista de la compra</button>
+      <button type="button" data-m="repaso"><span>⚡</span>Repaso rápido</button>
+      <button type="button" data-m="super"><span>🛍️</span>Modo «en el súper»</button>
+      <button type="button" data-m="keep"><span>📥</span>Pegar una lista (Google Keep, WhatsApp…)</button>
       <button type="button" data-m="revisar"><span>🔄</span>Nueva revisión (desmarcar todo)</button>
       <button type="button" data-m="ajustes"><span>⚙️</span>Ajustes y copia de seguridad</button>
       <button type="button" data-m="nuevaCat"><span>➕</span>Nueva categoría</button>
@@ -848,6 +1314,10 @@ function menuGeneral() {
       if (m === "ajustes") return ajustes();
       if (m === "compra") return listaCompra();
       if (m === "revisar") return reiniciar();
+      if (m === "keep") return importarLista();
+      cerrar();
+      if (m === "repaso") return empezarRepaso(null);
+      if (m === "super") return abrirSuper();
       cerrar();
       if (m === "editarCats") { if (vista) volver(); editando = true; pintar(); toast("Toca una categoría para cambiarla"); }
       if (m === "original") confirmar("♻️ Restaurar la lista original", "Se perderán los productos y categorías que hayas añadido o cambiado.", "Restaurar", () => {
@@ -951,3 +1421,15 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", aplicarT
 const inicial = location.hash.slice(1);
 if (inicial && cat(inicial)) { vista = inicial; history.replaceState(null, "", location.pathname); history.pushState({ cat: inicial }, "", "#" + inicial); }
 pintar();
+// Atajos del icono (?abrir=…) y listas compartidas desde Keep u otra app (?text=…)
+(() => {
+  const q = new URLSearchParams(location.search);
+  const abrirQ = q.get("abrir"), compartido = [q.get("title"), q.get("text")].filter(Boolean).join("\n");
+  if (abrirQ || compartido) history.replaceState(null, "", location.pathname + location.hash);
+  if (compartido) return importarLista(compartido);
+  if (abrirQ === "compra") listaCompra();
+  else if (abrirQ === "super") abrirSuper();
+  else if (abrirQ === "repaso") empezarRepaso(null);
+  else if (abrirQ === "buscar") setTimeout(() => $("#buscar").focus(), 100);
+  else if (abrirQ === "pegar") importarLista();
+})();

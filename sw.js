@@ -2,7 +2,7 @@
 // - Primero intenta descargar de internet (así siempre ves la última versión);
 //   si no hay conexión usa la copia guardada.
 // - Si cambias este archivo, sube el número de CACHE.
-const CACHE = "despensa-v1";
+const CACHE = "despensa-v2";
 const FILES = ["./", "index.html", "estilos.css", "app.js", "lista.js", "app.webmanifest", "icon-192.png", "icon-512.png", "apple-touch-icon.png"];
 
 self.addEventListener("install", e => {
