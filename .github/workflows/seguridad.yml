@@ -1,0 +1,29 @@
+# Prueba de seguridad y de uso normal de la app.
+# Se ejecuta sola en cada cambio y se puede lanzar a mano:
+#   GitHub → pestaña «Actions» → «Prueba de seguridad» → «Run workflow».
+name: Prueba de seguridad
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read          # solo lectura: la prueba no puede cambiar nada del repositorio
+jobs:
+  seguridad:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Acciones fijadas por su huella (commit) para que no puedan cambiar a escondidas
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5   # v4.3.1
+        with:
+          fetch-depth: 0               # historial completo: también se buscan secretos en él
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Instalar Playwright (navegador de pruebas)
+        run: |
+          pip install playwright==1.63.0
+          python -m playwright install --with-deps chromium
+      - name: Prueba de seguridad
+        run: python tests/security_test.py

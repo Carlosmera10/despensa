@@ -24,10 +24,25 @@ En Chrome (Android): menú ⋮ → *Añadir a pantalla de inicio* / *Instalar ap
 - **Atajos del icono**: mantén pulsado el icono de la app para ir directo a Lista de la compra, En el súper, Repaso rápido o Pegar una lista.
 - **🔄 Revisar** desmarca todo para empezar una revisión nueva (con opción de deshacer).
 - Subcategorías plegables (como en Workflowy), modo edición (✏️), vista en rejilla o en lista, modo oscuro, celebraciones y copia de seguridad en ⋯ › Ajustes.
-- Funciona sin conexión. Los datos se guardan solo en el móvil (localStorage).
+- Funciona sin conexión. Los datos se guardan solo en el móvil (localStorage). Ver «Seguridad».
+
+## Seguridad
+Todas las apps de `carlosmera10.github.io` comparten el almacenamiento del navegador, así que esta app está hecha para no poder leer ni filtrar los datos de las demás (por ejemplo, el token de Habitica de Hábitos o la contraseña de Vacaciones).
+
+- **Solo usa lo suyo**: guarda y lee únicamente `despensa_v1` (la lista) y `despensa_ui` (preferencias) en localStorage. No usa IndexedDB ni recorre las claves de otras apps.
+- **No se conecta a nada**: no hay servidor ni sincronización. Solo abre WhatsApp (`wa.me`, con el texto de la lista) o Gemini cuando pulsas esos botones; se abren aparte (`noopener`) y no pueden tocar la app.
+- **Sin código de otras webs**: ni CDN, ni Google Fonts, ni librerías. La política de seguridad (CSP, en `index.html`) solo deja ejecutar `tema.js`, `lista.js` y `app.js`; no permite scripts ni estilos escritos dentro de la página. No se usan huellas SHA-256, así que no hay que actualizar nada al cambiar los scripts.
+- **Textos de fuera, siempre como texto**: lo que escribes, las listas pegadas o compartidas desde Keep, la dirección y las copias de seguridad se muestran escapados. Las copias (y lo guardado) se reconstruyen campo a campo antes de usarse: solo textos, sí/no, identificadores sencillos y colores `#rrggbb`.
+- **No se puede abrir dentro de otra web** (protección contra *clickjacking* en `tema.js`, porque GitHub Pages no permite la cabecera `frame-ancestors`).
+- **Service worker propio**: caché `despensa-vN`, solo con archivos de la carpeta `/despensa/` y sin lo que va detrás de `?` (el texto de una lista compartida no se guarda en la caché ni se manda a GitHub cuando la app ya está instalada).
+- **Sin secretos**: no hay tokens ni contraseñas en el código, en el historial ni en las copias. No hay exportación a CSV/Excel (la copia es JSON y la lista es texto).
+- **Prueba automática**: `tests/security_test.py` se ejecuta sola en cada cambio (pestaña *Actions* › *Prueba de seguridad*; también con *Run workflow*). Deja en el navegador un token de Habitica y una contraseña de Vacaciones **falsos** y comprueba que la app no los lee, no los muestra y no los envía; prueba copias y textos maliciosos, el iframe, el uso sin conexión y el uso normal.
+  - A mano: `pip install playwright && python -m playwright install chromium && python tests/security_test.py`
 
 ## Archivos
 - `index.html`, `estilos.css`, `app.js`: la app.
+- `tema.js`: se carga primero; aplica el tema y protege contra que la app se abra dentro de otra web.
 - `lista.js`: la lista inicial (sacada de Workflowy). Solo se usa la primera vez o al restaurar.
 - `atajos/`: iconos de los atajos.
 - `sw.js`: funcionamiento sin conexión. Si cambias archivos, sube el número de `CACHE`.
+- `tests/security_test.py` y `.github/workflows/seguridad.yml`: prueba de seguridad automática.

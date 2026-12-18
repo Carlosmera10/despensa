@@ -1,4 +1,9 @@
-// Mi despensa: todo se guarda en este móvil (localStorage).
+// Mi despensa: todo se guarda en este móvil (localStorage, claves despensa_v1 y despensa_ui).
+// Seguridad (todas las apps de carlosmera10.github.io comparten el almacenamiento del navegador):
+//  - Solo lee y escribe sus dos claves propias; nunca recorre ni lee las de otras apps.
+//  - Todo texto que viene de fuera (copias, listas pegadas o compartidas, lo que escribes) se muestra
+//    escapado con esc(); las copias y lo guardado se reconstruyen con limpiarDatos() antes de usarse.
+//  - No se conecta a ningún sitio: solo abre WhatsApp o Gemini cuando tú lo pulsas.
 // Idea: marcas lo que TIENES en casa; lo que queda sin marcar es la lista de la compra.
 // Los productos son únicos: si «Huevos» está en Comida y en Cena, es el mismo y se marca a la vez.
 const CLAVE = "despensa_v1";
@@ -22,6 +27,15 @@ let verOcultos = false;  // «Mostrar» dentro de una categoría (solo mientras 
 let deshacer = null;
 
 const $ = s => document.querySelector(s);
+// La política de seguridad (CSP) no permite estilos escritos dentro del HTML. Los estilos que cambian
+// (colores de categoría, porcentajes) se escriben como data-st="…" y aquí se aplican con el CSSOM,
+// que sí está permitido. Sus valores son números o colores ya validados.
+function aplicarEstilos(raiz) {
+  if (!raiz || raiz.nodeType !== 1) return;
+  const els = raiz.matches("[data-st]") ? [raiz, ...raiz.querySelectorAll("[data-st]")] : raiz.querySelectorAll("[data-st]");
+  els.forEach(el => { el.style.cssText = el.dataset.st; el.removeAttribute("data-st"); });
+}
+new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(aplicarEstilos))).observe(document.body, { childList: true, subtree: true });
 const uid = () => Math.random().toString(36).slice(2, 10);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 // Para reconocer el mismo producto aunque se escriba con mayúsculas o sin tildes
@@ -57,20 +71,76 @@ function desdeOriginal() {
   });
   return d;
 }
-function normalizar(d) {
-  d.productos = d.productos || [];
-  d.productos.forEach(p => { p.nota = p.nota || ""; p.cantidad = p.cantidad || ""; p.icono = p.icono || "🛒"; p.tengo = !!p.tengo; p.omitido = !!p.omitido; p.importante = !!p.importante; p.carro = !!p.carro; });
-  d.extras = (d.extras || []).filter(x => x && x.nombre);
-  d.categorias.forEach((c, i) => {
-    c.grupos = c.grupos || []; c.items = c.items || []; c.color = c.color || COLORES[i % COLORES.length];
-    c.items.forEach(e => { e.grupo = e.grupo || ""; });
+// ---------- Seguridad: limpiar todo lo que viene de fuera ----------
+// Una copia de seguridad (o lo guardado en el navegador, que comparten todas las apps de
+// carlosmera10.github.io) puede venir manipulada. Se reconstruye campo a campo: solo textos,
+// sí/no, identificadores [A-Za-z0-9_-] y colores #rrggbb. Lo demás se descarta.
+const ID_OK = /^[A-Za-z0-9_-]{1,40}$/;
+const COLOR_OK = /^#[0-9a-fA-F]{3,8}$/;
+const texto = (v, max) => (typeof v === "string" ? v : typeof v === "number" && Number.isFinite(v) ? String(v) : "").slice(0, max);
+function limpiarDatos(entrada) {
+  if (!entrada || typeof entrada !== "object" || !Array.isArray(entrada.categorias) || !Array.isArray(entrada.productos)) return null;
+  const usados = new Set();
+  const nuevoId = v => {
+    let id = typeof v === "string" && ID_OK.test(v) && !usados.has(v) ? v : "";
+    while (!id || usados.has(id) || !ID_OK.test(id)) id = uid();
+    usados.add(id); return id;
+  };
+  const esObj = x => x && typeof x === "object" && !Array.isArray(x);
+  const mapaP = new Map(), productos = [];
+  entrada.productos.slice(0, 5000).forEach(p => {
+    if (!esObj(p)) return;
+    const nombre = texto(p.nombre, 200).trim(); if (!nombre) return;
+    const id = nuevoId(p.id);
+    if (typeof p.id === "string" && !mapaP.has(p.id)) mapaP.set(p.id, id);
+    productos.push({ id, nombre, icono: texto(p.icono, 32).trim() || "🛒", nota: texto(p.nota, 500), cantidad: texto(p.cantidad, 60),
+      importante: p.importante === true, tengo: p.tengo === true, omitido: p.omitido === true, carro: p.carro === true });
   });
+  const categorias = [];
+  entrada.categorias.slice(0, 300).forEach((c, i) => {
+    if (!esObj(c)) return;
+    const nombre = texto(c.nombre, 120).trim(); if (!nombre) return;
+    const grupos = [], mapaG = new Map();
+    (Array.isArray(c.grupos) ? c.grupos : []).slice(0, 300).forEach(g => {
+      if (!esObj(g)) return;
+      const gn = texto(g.nombre, 120).trim(); if (!gn) return;
+      const gid = nuevoId(g.id);
+      if (typeof g.id === "string" && !mapaG.has(g.id)) mapaG.set(g.id, gid);
+      grupos.push({ id: gid, nombre: gn, icono: texto(g.icono, 32).trim() || "📁", cerrado: g.cerrado === true });
+    });
+    const items = [], dentro = new Set();
+    (Array.isArray(c.items) ? c.items : []).slice(0, 5000).forEach(e => {
+      if (!esObj(e)) return;
+      const pid = typeof e.p === "string" ? mapaP.get(e.p) : undefined;
+      if (!pid || dentro.has(pid)) return;
+      dentro.add(pid);
+      items.push({ id: nuevoId(e.id), p: pid, grupo: (typeof e.grupo === "string" && mapaG.get(e.grupo)) || "" });
+    });
+    categorias.push({ id: nuevoId(c.id), nombre, icono: texto(c.icono, 32).trim() || "🫙",
+      color: typeof c.color === "string" && COLOR_OK.test(c.color) ? c.color : COLORES[i % COLORES.length], grupos, items });
+  });
+  const extras = (Array.isArray(entrada.extras) ? entrada.extras : []).slice(0, 1000).filter(esObj).map(x => ({
+    id: nuevoId(x.id), nombre: texto(x.nombre, 200).trim(), cantidad: texto(x.cantidad, 60), carro: x.carro === true
+  })).filter(x => x.nombre);
+  return { version: 1, productos, categorias, extras };
+}
+// Preferencias de pantalla: solo las claves y valores conocidos
+function limpiarUi(u) {
+  const out = {};
+  if (!u || typeof u !== "object") return out;
+  ["ocultar", "fiesta", "listaAgrupar", "listaEmojis"].forEach(k => { if (typeof u[k] === "boolean") out[k] = u[k]; });
+  if (u.articulos === "lista" || u.articulos === "rejilla") out.articulos = u.articulos;
+  if (u.tema === "auto" || u.tema === "claro" || u.tema === "oscuro") out.tema = u.tema;
+  if (typeof u.promptGemini === "string" && u.promptGemini.trim()) out.promptGemini = u.promptGemini.slice(0, 300);
+  if (Number.isFinite(u.ultimaCopia)) out.ultimaCopia = u.ultimaCopia;
+  return out;
 }
 function cargar() {
-  try { const u = JSON.parse(localStorage.getItem(CLAVE_UI)); if (u) ui = { ...ui, ...u }; } catch (e) {}
+  // Solo lee sus dos claves propias (despensa_v1 y despensa_ui); nunca las de otras apps.
+  try { ui = { ...ui, ...limpiarUi(JSON.parse(localStorage.getItem(CLAVE_UI))) }; } catch (e) {}
   try {
-    const d = JSON.parse(localStorage.getItem(CLAVE));
-    if (d && Array.isArray(d.categorias) && Array.isArray(d.productos)) { normalizar(d); return d; }
+    const d = limpiarDatos(JSON.parse(localStorage.getItem(CLAVE)));
+    if (d) return d;
   } catch (e) {}
   return desdeOriginal();
 }
@@ -185,11 +255,11 @@ function pintarCabecera() {
         ${carro}${editBtn}<button class="icon-btn" data-a="menu" aria-label="Más opciones">⋯</button>
       </div>
       <div class="total grande">
-        <div class="ring" style="--p:${pct}"><span>${pct}%</span></div>
+        <div class="ring" data-st="--p:${pct}"><span>${pct}%</span></div>
         <div class="total-txt"><strong>Tienes ${t.d} de ${t.n}</strong><span>${sub}</span></div>
         <button class="reset-btn" data-a="reiniciar">🔄 Revisar</button>
       </div>
-      <div class="mini-bar solo-mini"><i style="width:${pct}%"></i></div>
+      <div class="mini-bar solo-mini"><i data-st="width:${pct}%"></i></div>
       ${banner}`;
   } else {
     const c = cat(vista), k = cuenta(prodsDe(c.items));
@@ -200,7 +270,7 @@ function pintarCabecera() {
           <div><strong>${esc(c.nombre)}</strong><span>${k.d} de ${k.n}${k.falta ? ` · 🛒 ${k.falta}` : " · ¡no falta nada!"}${k.omit ? ` · ${k.omit} no` : ""}</span></div></div>
         ${carro}${editBtn}<button class="icon-btn" data-a="catMenu" aria-label="Opciones de la categoría">⋯</button>
       </div>
-      <div class="mini-bar"><i style="width:${p}%"></i></div>
+      <div class="mini-bar"><i data-st="width:${p}%"></i></div>
       ${banner}`;
   }
   $("#top").innerHTML = html;
@@ -216,20 +286,20 @@ function pintarInicio() {
   });
   let html = `<div class="rejilla">` + visibles.map(([c, i, k]) => {
     const pct = k.n ? Math.round(k.d / k.n * 100) : 0, completa = k.n > 0 && k.falta === 0;
-    return `<button class="tile${completa ? " completa" : ""}" data-c="${c.id}" data-a="abrir" style="--c:${c.color};--p:${pct}">
+    return `<button class="tile${completa ? " completa" : ""}" data-c="${esc(c.id)}" data-a="abrir" data-st="--c:${esc(c.color)};--p:${pct}">
       <span class="tapa"></span>
       <span class="vidrio"><span class="relleno"></span></span>
       ${!editando && k.falta && !completa ? `<span class="falta" title="Para la compra">🛒 ${k.falta}</span>` : ""}
-      <span class="mvs"><span class="mv" role="button" data-a="catIzq" ${i === 0 ? 'aria-disabled="true" style="opacity:.3"' : ""}>◀</span>
-        <span class="mv" role="button" data-a="catDer" ${i === cats.length - 1 ? 'aria-disabled="true" style="opacity:.3"' : ""}>▶</span></span>
+      <span class="mvs"><span class="mv" role="button" data-a="catIzq" ${i === 0 ? 'aria-disabled="true" data-st="opacity:.3"' : ""}>◀</span>
+        <span class="mv" role="button" data-a="catDer" ${i === cats.length - 1 ? 'aria-disabled="true" data-st="opacity:.3"' : ""}>▶</span></span>
       <span class="etiqueta">${esc(c.icono)}</span>
       <strong>${esc(c.nombre)}</strong>
       <small>${editando ? "✏️ Toca para editar" : k.n === 0 ? "Vacía" : completa ? "✓ No falta nada" : `Tienes ${k.d} de ${k.n}`}</small>
     </button>`;
-  }).join("") + (editando ? `<button class="tile tile-nueva" data-a="nuevaCat" style="--c:var(--accent);--p:0"><span class="tapa"></span><span class="etiqueta">＋</span><strong>Nueva categoría</strong><small>Toca para crearla</small></button>` : "") + `</div>`;
+  }).join("") + (editando ? `<button class="tile tile-nueva" data-a="nuevaCat" data-st="--c:var(--accent);--p:0"><span class="tapa"></span><span class="etiqueta">＋</span><strong>Nueva categoría</strong><small>Toca para crearla</small></button>` : "") + `</div>`;
   if (completas.length) {
     html += `<div class="completas">✓ Al completo:` + completas.map(c =>
-      `<button data-c="${c.id}" data-a="abrir">${esc(c.icono + " " + c.nombre)}</button>`).join("") + `</div>`;
+      `<button data-c="${esc(c.id)}" data-a="abrir">${esc(c.icono + " " + c.nombre)}</button>`).join("") + `</div>`;
   }
   if (!editando && cats.length) {
     const t = cuenta(todos());
@@ -248,7 +318,7 @@ function otrasCats(p, c) { return dondeEsta(p.id).filter(x => x !== c); }
 function celdaItem(e, p, c, primero, ultimo) {
   const otras = otrasCats(p, c);
   return `
-    <li class="celda" data-i="${e.id}">
+    <li class="celda" data-i="${esc(e.id)}">
       <div class="item card${p.tengo ? " tengo" : ""}${p.omitido ? " omitido" : ""}${p.importante ? " imp" : ""}" data-a="item">
         ${p.importante ? '<span class="c-star">⭐</span>' : ""}
         ${otras.length ? `<span class="c-link" title="También en ${esc(otras.map(x => x.nombre).join(", "))}">🔗</span>` : ""}
@@ -266,7 +336,7 @@ function celdaItem(e, p, c, primero, ultimo) {
 function filaItem(e, p, c, primero, ultimo) {
   const otras = otrasCats(p, c);
   return `
-    <li class="wrap${e.grupo ? " en-grupo" : ""}" data-i="${e.id}">
+    <li class="wrap${e.grupo ? " en-grupo" : ""}" data-i="${esc(e.id)}">
       <div class="sw-bg"><span class="l">✓ Lo tengo</span><span class="r">No hace falta 🚫</span></div>
       <div class="item${p.tengo ? " tengo" : ""}${p.omitido ? " omitido" : ""}${p.importante ? " imp" : ""}" data-a="item">
         <span class="it-ico">${esc(p.icono || "🛒")}</span>
@@ -291,21 +361,21 @@ function pintarCategoria(c) {
     .concat(c.grupos.map(g => ({ g, items: c.items.filter(e => e.grupo === g.id) })));
   const rej = ui.articulos !== "lista";
   const pinta = rej ? celdaItem : filaItem;
-  let html = `<div class="panel${rej ? " panel-rejilla" : ""}" style="--c:${c.color}"><ul class="items${rej ? " rejilla-items" : ""}">`;
+  let html = `<div class="panel${rej ? " panel-rejilla" : ""}" data-st="--c:${esc(c.color)}"><ul class="items${rej ? " rejilla-items" : ""}">`;
   secciones.forEach(({ g, items }) => {
     const vis = items.filter(visible);
     if (g) {
       if (!vis.length && !editando) return;
       const k = cuenta(prodsDe(items)), cerrado = g.cerrado && !editando;
       const lleno = k.n > 0 && k.falta === 0;
-      html += `<li class="grupo${cerrado ? " cerrado" : ""}${lleno ? " completo" : ""}" data-g="${g.id}" data-a="grupo">
+      html += `<li class="grupo${cerrado ? " cerrado" : ""}${lleno ? " completo" : ""}" data-g="${esc(g.id)}" data-a="grupo">
         <span class="g-ico">${esc(g.icono || "📁")}</span>
         <span class="g-txt"><strong>${esc(g.nombre)}</strong><small>${lleno ? `✓ No falta nada · ${k.d} de ${k.n}` : `Tienes ${k.d} de ${k.n} · faltan ${k.falta}`}</small></span>
         ${editando ? '<span class="g-edit">✏️</span>' : '<span class="g-chev">▼</span>'}</li>`;
       if (cerrado) return;
     }
     html += vis.map((e, ii) => pinta(e, prod(e.p), c, ii === 0, ii === vis.length - 1)).join("");
-    if (g && editando) html += `<li class="ancho"><button class="add-item add-grupo" data-a="addItem" data-g="${g.id}">＋ Añadir a ${esc(g.nombre)}</button></li>`;
+    if (g && editando) html += `<li class="ancho"><button class="add-item add-grupo" data-a="addItem" data-g="${esc(g.id)}">＋ Añadir a ${esc(g.nombre)}</button></li>`;
   });
   html += `</ul>`;
   if (!lista.length) html += c.items.length
@@ -322,8 +392,8 @@ function pintarCategoria(c) {
   if (!editando && lista.length) html += `<p class="pista">${rej ? "Toca lo que tienes · mantén pulsado si esta vez no hace falta" : "Toca lo que tienes · desliza → «lo tengo», ← «no hace falta»"}</p>`;
   const i = datos.categorias.indexOf(c), ant = datos.categorias[i - 1], sig = datos.categorias[i + 1];
   html += `<div class="sig">
-    ${ant ? `<button data-a="ir" data-id="${ant.id}">◀ <span>${esc(ant.icono + " " + ant.nombre)}</span></button>` : ""}
-    ${sig ? `<button data-a="ir" data-id="${sig.id}"><span>${esc(sig.icono + " " + sig.nombre)}</span> ▶</button>` : `<button data-a="compra">🛒 <span>Lista de la compra</span></button>`}
+    ${ant ? `<button data-a="ir" data-id="${esc(ant.id)}">◀ <span>${esc(ant.icono + " " + ant.nombre)}</span></button>` : ""}
+    ${sig ? `<button data-a="ir" data-id="${esc(sig.id)}"><span>${esc(sig.icono + " " + sig.nombre)}</span> ▶</button>` : `<button data-a="compra">🛒 <span>Lista de la compra</span></button>`}
   </div>`;
   $("#lista").innerHTML = html;
 }
@@ -523,12 +593,12 @@ function ponerIcono(f, e) {
 
 function opcionesGrupo(c, actual) {
   return `<option value="">— Sin subcategoría —</option>` +
-    c.grupos.map(g => `<option value="${g.id}" ${g.id === actual ? "selected" : ""}>${esc((g.icono || "📁") + " " + g.nombre)}</option>`).join("") +
+    c.grupos.map(g => `<option value="${esc(g.id)}" ${g.id === actual ? "selected" : ""}>${esc((g.icono || "📁") + " " + g.nombre)}</option>`).join("") +
     `<option value="__nueva">＋ Nueva subcategoría…</option>`;
 }
 function chipsCategorias(marcadas) {
   return `<div class="chips">${datos.categorias.map(x =>
-    `<button type="button" class="chip" data-cat="${x.id}" aria-pressed="${marcadas.includes(x.id)}">${esc(x.icono + " " + x.nombre)}</button>`).join("")}</div>`;
+    `<button type="button" class="chip" data-cat="${esc(x.id)}" aria-pressed="${marcadas.includes(x.id)}">${esc(x.icono + " " + x.nombre)}</button>`).join("")}</div>`;
 }
 
 function editarItem(c, ent, grupoInicial = "", nombreInicial = "") {
@@ -655,7 +725,7 @@ function editarGrupo(c, g) {
     <div class="botones">
       ${nueva ? `<button type="button" class="btn" data-x>Cancelar</button>` : `<button type="button" class="btn peligro" data-del>🗑️ Quitar</button>`}
       <button class="btn pri">${nueva ? "Crear" : "Guardar"}</button></div>
-    ${nueva ? `<p style="font-size:.85rem">Después añade productos con «＋ Añadir a…» o mueve los que ya tienes desde su editor.</p>` : ""}`, f => {
+    ${nueva ? `<p data-st="font-size:.85rem">Después añade productos con «＋ Añadir a…» o mueve los que ya tienes desde su editor.</p>` : ""}`, f => {
     montarIcono(f);
     if (nueva) setTimeout(() => f.nombre.focus(), 50);
     f.querySelector("[data-x]")?.addEventListener("click", cerrar);
@@ -757,8 +827,8 @@ function listaCompra() {
       ? `${quedan} ${quedan === 1 ? "cosa" : "cosas"} para comprar. Si ya tienes alguna, tócala y se quita.`
       : "No falta nada: la despensa está completa. 🎉";
     f.querySelector(".compra-lista").innerHTML = grupos.length ? grupos.map(({ c, ps }) =>
-      `<h3 style="--c:${c.color}">${esc(c.icono + " " + c.nombre)}</h3>` + ps.map(p =>
-        `<button type="button" class="cp${p.tengo ? " hecho" : ""}" ${p.extra ? `data-ex="${p.id}"` : `data-p="${p.id}"`}>
+      `<h3 data-st="--c:${esc(c.color)}">${esc(c.icono + " " + c.nombre)}</h3>` + ps.map(p =>
+        `<button type="button" class="cp${p.tengo ? " hecho" : ""}" ${p.extra ? `data-ex="${esc(p.id)}"` : `data-p="${esc(p.id)}"`}>
           <span class="cp-box">${p.tengo ? "✓" : ""}</span><span class="cp-ico">${esc(p.icono)}</span>
           <span class="cp-txt"><span>${esc(p.nombre)}${p.importante ? " ⭐" : ""} ${pillCant(p.cantidad, "it-cant")}</span>${p.nota ? `<small>📝 ${esc(p.nota)}</small>` : ""}${p.extra ? `<small>Solo para esta compra · toca para quitar</small>` : ""}</span></button>`).join("")
     ).join("") : `<div class="cat-lista-vacia"><b>🎉</b>No hay nada que comprar.</div>`;
@@ -820,14 +890,14 @@ function listaCompra() {
       const b = ev.target.closest("[data-x]"); if (!b) return;
       const x = b.dataset.x;
       if (x === "copiar") { toast(await copiarTexto(textoLista("whatsapp")) ? "📋 Lista copiada. Pégala donde quieras" : "No se ha podido copiar"); }
-      else if (x === "whatsapp") { window.open("https://wa.me/?text=" + encodeURIComponent(textoLista("whatsapp")), "_blank"); }
+      else if (x === "whatsapp") { window.open("https://wa.me/?text=" + encodeURIComponent(textoLista("whatsapp")), "_blank", "noopener,noreferrer"); }
       else if (x === "compartir") { if (!(await compartirTexto(textoLista("whatsapp"), "Lista de la compra"))) toast(await copiarTexto(textoLista("whatsapp")) ? "📋 Este navegador no comparte; la he copiado" : "No se ha podido compartir"); }
       else if (x === "gemini") {
         const t = textoLista("gemini");
         const copiado = await copiarTexto(t);
         if (!(await compartirTexto(t, "Lista de la compra"))) {
           toast(copiado ? "📋 Copiado. Pégalo en Gemini" : "No se ha podido copiar");
-          window.open("https://gemini.google.com/app", "_blank");
+          window.open("https://gemini.google.com/app", "_blank", "noopener,noreferrer");
         } else if (copiado) toast("📋 También lo he copiado, por si prefieres pegarlo");
       }
     });
@@ -845,10 +915,10 @@ function pintarBusqueda() {
   const res = todos().filter(p => coincide(p, q))
     .sort((a, b) => (clave(b.nombre).startsWith(clave(q)) - clave(a.nombre).startsWith(clave(q))) || a.nombre.localeCompare(b.nombre, "es"));
   const exacto = res.some(p => clave(p.nombre) === clave(q));
-  let html = `<div class="panel" style="--c:var(--accent)"><ul class="items">`;
+  let html = `<div class="panel" data-st="--c:var(--accent)"><ul class="items">`;
   html += res.map(p => {
     const donde = dondeEsta(p.id);
-    return `<li class="wrap"><div class="item res${p.tengo ? " tengo" : ""}${p.omitido ? " omitido" : ""}" data-a="bItem" data-p="${p.id}" style="--c:${donde[0]?.color || "var(--accent)"}">
+    return `<li class="wrap"><div class="item res${p.tengo ? " tengo" : ""}${p.omitido ? " omitido" : ""}" data-a="bItem" data-p="${esc(p.id)}" data-st="--c:${esc(donde[0]?.color || "var(--accent)")}">
       <span class="it-ico">${esc(p.icono)}</span>
       <span class="it-txt"><div class="it-name">${esc(p.nombre)}${p.importante ? '<span class="star">⭐</span>' : ""}</div>
         ${p.cantidad || p.nota ? `<div class="pills">${pillCant(p.cantidad, "it-cant")}${p.nota ? `<span class="it-note">📝 ${esc(p.nota)}</span>` : ""}</div>` : ""}
@@ -950,7 +1020,7 @@ function empezarRepaso(c) {
 function tarjetaRepaso(p, clase) {
   const donde = dondeEsta(p.id);
   const estado = p.tengo ? '<span class="rp-estado si">Ahora: lo tienes</span>' : p.omitido ? '<span class="rp-estado no">Ahora: no hace falta</span>' : "";
-  return `<div class="rp-card ${clase}" style="--c:${donde[0]?.color || "var(--accent)"}">
+  return `<div class="rp-card ${clase}" data-st="--c:${esc(donde[0]?.color || "var(--accent)")}">
     <span class="sello sello-si">LO TENGO ✓</span><span class="sello sello-no">FALTA 🛒</span>
     <span class="rp-cat">${esc(donde.map(x => x.icono + " " + x.nombre).join(" · "))}${donde.length > 1 ? " 🔗" : ""}</span>
     <span class="rp-ico">${esc(p.icono)}</span>
@@ -967,7 +1037,7 @@ function pintarRepaso() {
       <div class="p-tit"><strong>⚡ Repaso rápido</strong><small>${esc(rp.titulo)} · ${Math.min(i + 1, total)} de ${total}</small></div>
       <button class="p-btn" data-r="atras" ${rp.hist.length ? "" : "disabled"} aria-label="Deshacer el último">↶</button>
     </div>
-    <div class="p-barra"><i style="width:${i / total * 100}%"></i></div>`;
+    <div class="p-barra"><i data-st="width:${i / total * 100}%"></i></div>`;
   if (i >= total) {
     const t = cuenta(todos());
     const k = rp.hist.reduce((a, h) => (a[h.accion] = (a[h.accion] || 0) + 1, a), {});
@@ -1071,7 +1141,7 @@ function pintarSuper() {
   const grupos = paraComprar();
   const todosP = grupos.flatMap(x => x.ps);
   const enCarro = todosP.filter(p => p.carro), total = todosP.length;
-  const fila = p => `<button type="button" class="sp-fila${p.carro ? " cogido" : ""}${p.importante ? " imp" : ""}" data-s="${p.extra ? "ex" : "p"}" data-id="${p.id}">
+  const fila = p => `<button type="button" class="sp-fila${p.carro ? " cogido" : ""}${p.importante ? " imp" : ""}" data-s="${p.extra ? "ex" : "p"}" data-id="${esc(p.id)}">
       <span class="sp-box">${p.carro ? "✓" : ""}</span><span class="sp-ico">${esc(p.icono)}</span>
       <span class="sp-txt"><span class="sp-nombre">${esc(p.nombre)}${p.importante ? " ⭐" : ""}</span>
         ${p.cantidad || p.nota ? `<span class="pills">${pillCant(p.cantidad, "it-cant")}${p.nota ? `<span class="it-note">📝 ${esc(p.nota)}</span>` : ""}</span>` : ""}</span>
@@ -1079,7 +1149,7 @@ function pintarSuper() {
   let lista = "";
   if (ui.listaAgrupar) grupos.forEach(({ c, ps }) => {
     const pend = ps.filter(p => !p.carro); if (!pend.length) return;
-    lista += `<h3 style="--c:${c.color}">${esc(c.icono + " " + c.nombre)}</h3>` + pend.map(fila).join("");
+    lista += `<h3 data-st="--c:${esc(c.color)}">${esc(c.icono + " " + c.nombre)}</h3>` + pend.map(fila).join("");
   });
   else lista += todosP.filter(p => !p.carro).map(fila).join("");
   if (enCarro.length < total && !lista) lista = "";
@@ -1090,7 +1160,7 @@ function pintarSuper() {
       <div class="p-tit"><strong>🛍️ En el súper</strong><small>${enCarro.length} de ${total} en el carro</small></div>
       <button class="p-btn" data-s="agrupar" aria-label="Agrupar por categorías">${ui.listaAgrupar ? "📂" : "📃"}</button>
     </div>
-    <div class="p-barra"><i style="width:${total ? enCarro.length / total * 100 : 0}%"></i></div>
+    <div class="p-barra"><i data-st="width:${total ? enCarro.length / total * 100 : 0}%"></i></div>
     <div class="sp-lista">${lista}</div>
     <div class="sp-pie">
       <button class="btn pri sp-fin" data-s="terminar">✅ He terminado la compra</button>
@@ -1211,7 +1281,7 @@ function importarLista(textoInicial = "") {
     const opciones = sel => `<option value="__extra">📝 Otra cosa (solo esta compra)</option><option value="__no">🙈 Ignorar esta línea</option>` +
       datos.categorias.map(c => {
         const ps = prodsDe(c.items).filter(p => dondeEsta(p.id)[0] === c);
-        return ps.length ? `<optgroup label="${esc(c.icono + " " + c.nombre)}">${ps.map(p => `<option value="${p.id}" ${sel === p.id ? "selected" : ""}>${esc(p.icono + " " + p.nombre)}</option>`).join("")}</optgroup>` : "";
+        return ps.length ? `<optgroup label="${esc(c.icono + " " + c.nombre)}">${ps.map(p => `<option value="${esc(p.id)}" ${sel === p.id ? "selected" : ""}>${esc(p.icono + " " + p.nombre)}</option>`).join("")}</optgroup>` : "";
       }).join("");
     let filas = [];
     const analizar = () => {
@@ -1224,7 +1294,7 @@ function importarLista(textoInicial = "") {
           <div class="imp-sel"><select data-dest>${opciones(x.ignorar ? "__no" : x.p ? x.p.id : "__extra").replace(x.ignorar ? 'value="__no"' : "", x.ignorar ? 'value="__no" selected' : "")}</select>
           <select data-estado><option value="falta" ${x.marcado ? "" : "selected"}>🛒 Falta</option><option value="tengo" ${x.marcado ? "selected" : ""}>✓ Ya comprado</option></select></div>
         </div>`).join("")}</div>
-        <label class="toggle"><span>Todo lo demás de la despensa, marcarlo como «lo tengo»<br><small style="font-weight:400;color:var(--muted)">Úsalo si la lista pegada es toda tu lista de la compra</small></span><input type="checkbox" name="resto"></label>
+        <label class="toggle"><span>Todo lo demás de la despensa, marcarlo como «lo tengo»<br><small data-st="font-weight:400;color:var(--muted)">Úsalo si la lista pegada es toda tu lista de la compra</small></span><input type="checkbox" name="resto"></label>
         <button type="button" class="btn pri" data-aplicar>✅ Aplicar a la despensa</button>`;
       res.querySelectorAll(".imp-fila").forEach(div => {
         const d = div.querySelector("[data-dest]");
@@ -1258,7 +1328,7 @@ function importarLista(textoInicial = "") {
 
 function ajustes() {
   abrir(`<h2>⚙️ Ajustes</h2>
-    <label class="toggle"><span>Ocultar lo que ya tengo<br><small style="font-weight:400;color:var(--muted)">También lo que no hace falta y las categorías completas</small></span>
+    <label class="toggle"><span>Ocultar lo que ya tengo<br><small data-st="font-weight:400;color:var(--muted)">También lo que no hace falta y las categorías completas</small></span>
       <input type="checkbox" name="ocultar" ${ui.ocultar ? "checked" : ""}></label>
     <label class="campo">Ver los productos en
       <select name="articulos">
@@ -1276,7 +1346,7 @@ function ajustes() {
     <label class="toggle"><span>🎉 Celebrar cuando no falte nada</span>
       <input type="checkbox" name="fiesta" ${ui.fiesta ? "checked" : ""}></label>
     <div class="campo">Copia de seguridad
-      <small style="font-weight:400">${ui.ultimaCopia ? "Última copia: " + new Date(ui.ultimaCopia).toLocaleString("es-ES", { dateStyle: "medium", timeStyle: "short" }) : "Todavía no has guardado ninguna copia."} Guarda la lista en un archivo para no perderla si cambias de móvil o borras datos.</small></div>
+      <small data-st="font-weight:400">${ui.ultimaCopia ? "Última copia: " + new Date(ui.ultimaCopia).toLocaleString("es-ES", { dateStyle: "medium", timeStyle: "short" }) : "Todavía no has guardado ninguna copia."} Guarda la lista en un archivo para no perderla si cambias de móvil o borras datos.</small></div>
     <div class="botones">
       <button type="button" class="btn" data-copia="guardar">💾 Guardar copia</button>
       <button type="button" class="btn" data-copia="cargar">📥 Cargar copia</button>
@@ -1346,10 +1416,10 @@ async function exportar() {
 }
 $("#fileImport").addEventListener("change", async e => {
   const file = e.target.files[0]; e.target.value = ""; if (!file) return;
+  if (file.size > 5 * 1024 * 1024) return toast("Ese archivo es demasiado grande para ser una copia de la despensa");
   try {
-    const d = JSON.parse(await file.text());
-    if (!d || !Array.isArray(d.categorias) || !Array.isArray(d.productos)) throw 0;
-    normalizar(d);
+    const d = limpiarDatos(JSON.parse(await file.text()));   // nunca se usa la copia tal cual
+    if (!d || !d.categorias.length) throw 0;
     confirmar("📥 Cargar copia", `La copia tiene ${d.categorias.length} categorías y ${d.productos.length} productos. Sustituirá lo que tienes ahora.`, "Cargar", () => {
       guardarDeshacer(); datos = d; guardar(); vista = null; pintar(); toast("Copia cargada", true);
     }, false);
@@ -1372,8 +1442,8 @@ function confeti(n, simbolos) {
   f.innerHTML = Array.from({ length: n }, (_, i) => {
     const izq = Math.random() * 100, ret = Math.random() * .9, dur = 2.2 + Math.random() * 1.4;
     return i % 2 && simbolos
-      ? `<i style="left:${izq}%;animation-delay:${ret}s;animation-duration:${dur}s">${simbolos[i % simbolos.length]}</i>`
-      : `<i class="conf" style="left:${izq}%;background:${col[i % col.length]};animation-delay:${ret}s;animation-duration:${dur}s"></i>`;
+      ? `<i data-st="left:${izq}%;animation-delay:${ret}s;animation-duration:${dur}s">${simbolos[i % simbolos.length]}</i>`
+      : `<i class="conf" data-st="left:${izq}%;background:${col[i % col.length]};animation-delay:${ret}s;animation-duration:${dur}s"></i>`;
   }).join("");
   clearTimeout(confeti.t); confeti.t = setTimeout(() => f.innerHTML = "", 4200);
 }
@@ -1384,7 +1454,7 @@ function celebrarCategoria(c) {
   d.className = "cele-cat";
   d.innerHTML = Array.from({ length: 12 }, (_, i) => {
     const a = i / 12 * Math.PI * 2, r = 90 + Math.random() * 40;
-    return `<span class="chispa" style="--dx:${Math.cos(a) * r}px;--dy:${Math.sin(a) * r}px">${i % 3 ? "✨" : esc(c.icono)}</span>`;
+    return `<span class="chispa" data-st="--dx:${Math.cos(a) * r}px;--dy:${Math.sin(a) * r}px">${i % 3 ? "✨" : esc(c.icono)}</span>`;
   }).join("") + `<span class="gran">${esc(c.icono)}</span><span class="txt">¡${esc(c.nombre)} al completo!</span>`;
   document.body.appendChild(d);
   if (navigator.vibrate) navigator.vibrate([20, 40, 20]);
@@ -1433,3 +1503,8 @@ pintar();
   else if (abrirQ === "buscar") setTimeout(() => $("#buscar").focus(), 100);
   else if (abrirQ === "pegar") importarLista();
 })();
+
+// Funcionamiento sin conexión (service worker propio, solo guarda archivos de esta app)
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+}
